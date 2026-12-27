@@ -27,7 +27,7 @@
   }
   .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:0 0 8px;transition:.3s}
   .dot.on{background:var(--ok); box-shadow:0 0 10px var(--ok)}
-  .dot.warn{background:#f5a524; box-shadow:0 0 10px #f5a524}
+  .dot.mid{background:#7c5cff; box-shadow:0 0 10px #7c5cff}
   header b{font-size:14.5px; letter-spacing:.3px}
   header .sp{flex:1}
   header .ico{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--dim);font-size:15px}
@@ -73,7 +73,7 @@
 
 <header>
   <span class="dot" id="dot"></span>
-  <b id="title">Chat</b>
+  <b>Chat</b>
   <span class="sp"></span>
   <button class="ico" id="wipe" title="Apagar conversa">🗑</button>
 </header>
@@ -101,28 +101,29 @@
 <script>
 "use strict";
 
-/* ---------- um único motor, escolhido automaticamente ---------- */
-const LOCAL = { url: "http://localhost:11434/v1/chat/completions", model: "dolphin3:8b", key: "" };
-const CLOUD = { url: "https://text.pollinations.ai/openai", model: "openai", key: "" };
-let ENGINE = null;          // preenchido no boot
+/* ---------------------------------------------------------------
+   Um único motor, escolhido pelo app:
+   - modelo local (Ollama) quando está rodando: instantâneo e ilimitado
+   - senão, o gateway do site: resposta em 2-4s, sem chave no navegador
+   --------------------------------------------------------------- */
+const LOCAL = { url: "http://localhost:11434/v1/chat/completions", model: "dolphin3:8b" };
+const PROXY = "https://vesper-2837da84.base44.app/functions/chatIA";
+
+let ENGINE = null;           // "local" | "rapido"
 let busy = false, ctrl = null;
 
-const K = "chat.one.v1";
+const K = "chat.one.v2";
 let msgs = [];
 try { msgs = JSON.parse(localStorage.getItem(K) || "[]"); } catch(e){ msgs = []; }
 
 const $ = s => document.querySelector(s);
 const log = $("#log"), wrap = $("#wrap"), inp = $("#in"), go = $("#go"), halt = $("#halt");
 
-const SYS = "Você é um assistente direto, caloroso e inteligente. Responda em português do Brasil, com naturalidade e sem enrolação. Tenha iniciativa e profundidade quando o assunto pedir.";
-
-/* ---------- persistência ---------- */
 function save(){
   try { localStorage.setItem(K, JSON.stringify(msgs.slice(-200))); } catch(e){}
   $("#cnt").textContent = msgs.length ? msgs.length + " mensagens" : "";
 }
 
-/* ---------- render ---------- */
 function addTurn(role, text){
   const hello = $("#hello");
   if(hello) hello.remove();
@@ -161,7 +162,6 @@ wrap.addEventListener("click", async (e) => {
   }
 });
 
-/* ---------- descoberta do motor ---------- */
 async function probe(url, ms){
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), ms);
@@ -170,20 +170,85 @@ async function probe(url, ms){
 }
 
 async function boot(){
-  $("#mode").textContent = "conectando…";
-  const up = await probe("http://localhost:11434/api/tags", 1600);
+  const up = await probe("http://localhost:11434/api/tags", 900);
   if(up){
-    ENGINE = LOCAL;
+    ENGINE = "local";
     $("#dot").className = "dot on";
-    $("#mode").textContent = "modelo local, sem limite";
+    $("#mode").textContent = "local, sem limite";
   } else {
-    ENGINE = CLOUD;
-    $("#dot").className = "dot warn";
-    $("#mode").textContent = "modo nuvem";
+    ENGINE = "rapido";
+    $("#dot").className = "dot mid";
+    $("#mode").textContent = "rápido";
   }
 }
 
-/* ---------- envio ---------- */
+/* revela o texto como se estivesse sendo digitado */
+function reveal(out, full, cur){
+  return new Promise(resolve => {
+    let i = 0;
+    const step = () => {
+      if(!busy){ out.textContent = full; cur.remove(); return resolve(); }
+      i = Math.min(full.length, i + 7);
+      out.textContent = full.slice(0, i);
+      out.appendChild(cur);
+      log.scrollTop = log.scrollHeight;
+      if(i < full.length) requestAnimationFrame(step); else { cur.remove(); resolve(); }
+    };
+    step();
+  });
+}
+
+async function streamLocal(out, cur){
+  const res = await fetch(LOCAL.url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: LOCAL.model,
+      stream: true,
+      temperature: 0.85,
+      messages: msgs.slice(-20)
+    }),
+    signal: ctrl.signal
+  });
+  if(!res.ok) throw new Error("local " + res.status);
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "", acc = "";
+  while(true){
+    const { value, done } = await reader.read();
+    if(done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split("\n");
+    buf = parts.pop();
+    for(const line of parts){
+      const s = line.trim();
+      if(!s.startsWith("data:")) continue;
+      const data = s.slice(5).trim();
+      if(data === "[DONE]") continue;
+      try {
+        const j = JSON.parse(data);
+        const d = j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message);
+        if(d && d.content){ acc += d.content; out.textContent = acc; out.appendChild(cur); log.scrollTop = log.scrollHeight; }
+      } catch(e){}
+    }
+  }
+  return acc;
+}
+
+async function askProxy(out, cur){
+  const res = await fetch(PROXY, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages: msgs.slice(-14) }),
+    signal: ctrl.signal
+  });
+  let j = null;
+  try { j = await res.json(); } catch(e){}
+  if(!res.ok || !j || !j.ok) throw new Error((j && j.error) || "falha");
+  await reveal(out, j.text, cur);
+  return j.text;
+}
+
 async function send(){
   const text = inp.value.trim();
   if(!text || busy) return;
@@ -199,62 +264,29 @@ async function send(){
   const out = turn.querySelector(".txt");
   const cur = document.createElement("span"); cur.className = "cursor";
   out.appendChild(cur);
-  let acc = "";
   ctrl = new AbortController();
 
   try {
-    const body = {
-      model: ENGINE.model,
-      stream: true,
-      temperature: 0.85,
-      messages: [{ role: "system", content: SYS }]
-        .concat(msgs.slice(-40).map(m => ({ role: m.role, content: m.content })))
-    };
-    const headers = { "Content-Type": "application/json" };
-    if(ENGINE.key) headers.Authorization = "Bearer " + ENGINE.key;
+    let acc = "";
+    if(ENGINE === "local") acc = await streamLocal(out, cur);
+    else acc = await askProxy(out, cur);
 
-    const res = await fetch(ENGINE.url, { method: "POST", headers, body: JSON.stringify(body), signal: ctrl.signal });
-    if(!res.ok){
-      const t = await res.text();
-      throw new Error(res.status + " " + t.slice(0,160));
-    }
-
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while(true){
-      const { value, done } = await reader.read();
-      if(done) break;
-      buf += dec.decode(value, { stream: true });
-      const parts = buf.split("\n");
-      buf = parts.pop();
-      for(const line of parts){
-        const s = line.trim();
-        if(!s.startsWith("data:")) continue;
-        const data = s.slice(5).trim();
-        if(data === "[DONE]") continue;
-        try {
-          const j = JSON.parse(data);
-          const d = j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message);
-          if(d && d.content){ acc += d.content; out.textContent = acc; out.appendChild(cur); log.scrollTop = log.scrollHeight; }
-        } catch(e){}
-      }
-    }
     cur.remove();
-    if(!acc.trim()){ out.innerHTML = '<span class="err">(vazio)</span>'; }
-    else { msgs.push({ role: "assistant", content: acc }); save(); }
+    if(acc && acc.trim()){ out.textContent = acc; msgs.push({ role: "assistant", content: acc }); save(); }
+    else out.innerHTML = '<span class="err">(vazio)</span>';
   } catch(err){
     cur.remove();
-    if(err.name === "AbortError"){ if(acc){ msgs.push({role:"assistant",content:acc}); save(); } out.textContent = acc || "(parado)"; }
-    else {
-      // se o local falhou, tenta a nuvem uma vez
-      if(ENGINE === LOCAL){
-        ENGINE = CLOUD; $("#dot").className = "dot warn"; $("#mode").textContent = "modo nuvem";
-        busy = false; go.disabled = false; halt.style.display = "none";
-        inp.value = text; msgs.pop(); turn.remove();
-        return send();
-      }
-      out.innerHTML = '<span class="err">Não consegui responder agora. Tente de novo.</span>';
+    if(err.name === "AbortError"){ out.textContent = out.textContent || "(parado)"; }
+    else if(ENGINE === "local"){
+      // local caiu no meio: tenta o rápido
+      ENGINE = "rapido";
+      $("#dot").className = "dot mid";
+      $("#mode").textContent = "rápido";
+      busy = false; go.disabled = false; halt.style.display = "none";
+      turn.remove(); msgs.pop(); inp.value = text;
+      return send();
+    } else {
+      out.innerHTML = '<span class="err">' + (err.message || "Não consegui responder agora.") + '</span>';
     }
   } finally {
     busy = false; go.disabled = false; halt.style.display = "none"; ctrl = null;
@@ -262,7 +294,6 @@ async function send(){
   }
 }
 
-/* ---------- eventos ---------- */
 go.addEventListener("click", send);
 halt.addEventListener("click", () => { if(ctrl) ctrl.abort(); });
 inp.addEventListener("keydown", e => {
@@ -280,7 +311,6 @@ $("#wipe").addEventListener("click", () => {
   inp.focus();
 });
 
-/* ---------- início ---------- */
 renderAll();
 if(msgs.length) save();
 boot();
