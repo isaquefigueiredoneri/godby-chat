@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>Chat</title>
+<style>
+  :root{
+    --bg:#0b0d12; --panel:#11141c; --line:#222738; --txt:#e9edf6;
+    --dim:#8a93a8; --acc:#7c5cff; --ok:#22d3a6; --err:#ff5c7a;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--txt);
+    font:15.5px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+    display:flex; flex-direction:column; height:100dvh; overflow:hidden;
+  }
+  button{font:inherit; color:inherit; cursor:pointer; border:0; background:none}
+  textarea{font:inherit; color:var(--txt); background:transparent; border:0; width:100%; resize:none; outline:none}
+
+  header{
+    display:flex; align-items:center; gap:9px; padding:13px 16px;
+    border-bottom:1px solid var(--line); background:rgba(17,20,28,.92);
+    backdrop-filter:blur(10px); flex:0 0 auto;
+  }
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:0 0 8px;transition:.3s}
+  .dot.on{background:var(--ok); box-shadow:0 0 10px var(--ok)}
+  .dot.warn{background:#f5a524; box-shadow:0 0 10px #f5a524}
+  header b{font-size:14.5px; letter-spacing:.3px}
+  header .sp{flex:1}
+  header .ico{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:var(--dim);font-size:15px}
+  header .ico:hover{background:var(--panel); color:var(--txt)}
+
+  #log{flex:1; overflow-y:auto; overflow-x:hidden; padding:26px 16px 10px; scroll-behavior:smooth}
+  .wrap{max-width:760px; margin:0 auto}
+  .turn{margin-bottom:22px; display:flex; flex-direction:column; gap:6px}
+  .turn .role{font-size:11px; letter-spacing:1.1px; text-transform:uppercase; color:var(--dim)}
+  .turn .txt{white-space:pre-wrap; overflow-wrap:anywhere}
+  .turn.user{align-items:flex-end; text-align:right}
+  .turn.user .txt{
+    background:#1a2336; border:1px solid #24304a; padding:10px 14px;
+    border-radius:16px 16px 4px 16px; max-width:86%;
+  }
+  .turn.ai .txt{max-width:100%}
+  .turn.ai .acts{display:flex; gap:14px; opacity:0; transition:.15s; margin-top:2px}
+  .turn.ai:hover .acts{opacity:1}
+  .acts button{font-size:11.5px; color:var(--dim)}
+  .acts button:hover{color:var(--txt)}
+  .cursor{display:inline-block; width:7px; height:16px; background:var(--acc); vertical-align:-2px; animation:bl 1s steps(2) infinite}
+  @keyframes bl{50%{opacity:0}}
+
+  #hello{color:var(--dim); text-align:center; padding:14vh 20px 0}
+  #hello h1{color:var(--txt); font-size:22px; font-weight:600; margin:0 0 6px}
+
+  #bottom{flex:0 0 auto; border-top:1px solid var(--line); background:var(--panel); padding:12px 16px calc(14px + env(safe-area-inset-bottom))}
+  .boxwrap{max-width:760px; margin:0 auto}
+  .box{display:flex; align-items:flex-end; gap:10px; background:#171b26; border:1px solid var(--line); border-radius:18px; padding:10px 10px 10px 16px}
+  .box:focus-within{border-color:var(--acc)}
+  .box textarea{max-height:180px; min-height:26px; line-height:1.5; padding:2px 0}
+  #go{width:38px;height:38px;flex:0 0 38px;border-radius:12px;background:linear-gradient(135deg,var(--acc),#5b3fd6);display:grid;place-items:center;font-size:16px}
+  #go:disabled{opacity:.35;cursor:not-allowed}
+  #halt{width:38px;height:38px;flex:0 0 38px;border-radius:12px;background:#3a1420;color:var(--err);border:1px solid #4a1e28;display:none;place-items:center;font-size:11px}
+  .foot{max-width:760px; margin:8px auto 0; display:flex; justify-content:space-between; gap:10px; font-size:11px; color:var(--dim)}
+
+  .err{color:var(--err); font-size:13px}
+  ::-webkit-scrollbar{width:9px}
+  ::-webkit-scrollbar-thumb{background:#242a3a; border-radius:9px}
+</style>
+</head>
+<body>
+
+<header>
+  <span class="dot" id="dot"></span>
+  <b id="title">Chat</b>
+  <span class="sp"></span>
+  <button class="ico" id="wipe" title="Apagar conversa">🗑</button>
+</header>
+
+<div id="log">
+  <div class="wrap" id="wrap">
+    <div id="hello">
+      <h1>Pode falar.</h1>
+      <div>Digite abaixo e mande. A conversa fica salva aqui.</div>
+    </div>
+  </div>
+</div>
+
+<div id="bottom">
+  <div class="boxwrap">
+    <div class="box">
+      <textarea id="in" rows="1" placeholder="Escreva…" autofocus></textarea>
+      <button id="go" title="Enviar">➤</button>
+      <button id="halt" title="Parar">■</button>
+    </div>
+    <div class="foot"><span id="mode">conectando…</span><span id="cnt"></span></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ---------- um único motor, escolhido automaticamente ---------- */
+const LOCAL = { url: "http://localhost:11434/v1/chat/completions", model: "dolphin3:8b", key: "" };
+const CLOUD = { url: "https://text.pollinations.ai/openai", model: "openai", key: "" };
+let ENGINE = null;          // preenchido no boot
+let busy = false, ctrl = null;
+
+const K = "chat.one.v1";
+let msgs = [];
+try { msgs = JSON.parse(localStorage.getItem(K) || "[]"); } catch(e){ msgs = []; }
+
+const $ = s => document.querySelector(s);
+const log = $("#log"), wrap = $("#wrap"), inp = $("#in"), go = $("#go"), halt = $("#halt");
+
+const SYS = "Você é um assistente direto, caloroso e inteligente. Responda em português do Brasil, com naturalidade e sem enrolação. Tenha iniciativa e profundidade quando o assunto pedir.";
+
+/* ---------- persistência ---------- */
+function save(){
+  try { localStorage.setItem(K, JSON.stringify(msgs.slice(-200))); } catch(e){}
+  $("#cnt").textContent = msgs.length ? msgs.length + " mensagens" : "";
+}
+
+/* ---------- render ---------- */
+function addTurn(role, text){
+  const hello = $("#hello");
+  if(hello) hello.remove();
+  const el = document.createElement("div");
+  el.className = "turn " + (role === "user" ? "user" : "ai");
+  el.innerHTML =
+    '<div class="role">' + (role === "user" ? "Você" : "IA") + '</div>' +
+    '<div class="txt"></div>' +
+    (role === "user" ? "" :
+      '<div class="acts"><button data-a="copy">copiar</button><button data-a="del">apagar</button></div>');
+  el.querySelector(".txt").textContent = text;
+  wrap.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+function renderAll(){
+  wrap.querySelectorAll(".turn").forEach(n => n.remove());
+  if(!msgs.length) return;
+  msgs.forEach(m => addTurn(m.role === "assistant" ? "ai" : "user", m.content));
+}
+
+wrap.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a]");
+  if(!b) return;
+  const turn = b.closest(".turn");
+  const idx = Array.from(wrap.querySelectorAll(".turn")).indexOf(turn);
+  if(b.dataset.a === "copy"){
+    try { await navigator.clipboard.writeText(turn.querySelector(".txt").textContent); b.textContent = "copiado"; setTimeout(()=>b.textContent="copiar",1200); } catch(err){}
+  }
+  if(b.dataset.a === "del"){
+    turn.remove();
+    const aiIndex = msgs.map((m,i)=>({m,i})).filter(o=>o.m.role!=="user");
+    if(aiIndex[idx]) msgs.splice(aiIndex[idx].i, 1);
+    save();
+  }
+});
+
+/* ---------- descoberta do motor ---------- */
+async function probe(url, ms){
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(url, { signal: c.signal }); clearTimeout(t); return r.ok; }
+  catch(e){ clearTimeout(t); return false; }
+}
+
+async function boot(){
+  $("#mode").textContent = "conectando…";
+  const up = await probe("http://localhost:11434/api/tags", 1600);
+  if(up){
+    ENGINE = LOCAL;
+    $("#dot").className = "dot on";
+    $("#mode").textContent = "modelo local, sem limite";
+  } else {
+    ENGINE = CLOUD;
+    $("#dot").className = "dot warn";
+    $("#mode").textContent = "modo nuvem";
+  }
+}
+
+/* ---------- envio ---------- */
+async function send(){
+  const text = inp.value.trim();
+  if(!text || busy) return;
+  if(!ENGINE) await boot();
+
+  inp.value = ""; inp.style.height = "auto";
+  msgs.push({ role: "user", content: text });
+  addTurn("user", text);
+  save();
+
+  busy = true; go.disabled = true; halt.style.display = "grid";
+  const turn = addTurn("ai", "");
+  const out = turn.querySelector(".txt");
+  const cur = document.createElement("span"); cur.className = "cursor";
+  out.appendChild(cur);
+  let acc = "";
+  ctrl = new AbortController();
+
+  try {
+    const body = {
+      model: ENGINE.model,
+      stream: true,
+      temperature: 0.85,
+      messages: [{ role: "system", content: SYS }]
+        .concat(msgs.slice(-40).map(m => ({ role: m.role, content: m.content })))
+    };
+    const headers = { "Content-Type": "application/json" };
+    if(ENGINE.key) headers.Authorization = "Bearer " + ENGINE.key;
+
+    const res = await fetch(ENGINE.url, { method: "POST", headers, body: JSON.stringify(body), signal: ctrl.signal });
+    if(!res.ok){
+      const t = await res.text();
+      throw new Error(res.status + " " + t.slice(0,160));
+    }
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while(true){
+      const { value, done } = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split("\n");
+      buf = parts.pop();
+      for(const line of parts){
+        const s = line.trim();
+        if(!s.startsWith("data:")) continue;
+        const data = s.slice(5).trim();
+        if(data === "[DONE]") continue;
+        try {
+          const j = JSON.parse(data);
+          const d = j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message);
+          if(d && d.content){ acc += d.content; out.textContent = acc; out.appendChild(cur); log.scrollTop = log.scrollHeight; }
+        } catch(e){}
+      }
+    }
+    cur.remove();
+    if(!acc.trim()){ out.innerHTML = '<span class="err">(vazio)</span>'; }
+    else { msgs.push({ role: "assistant", content: acc }); save(); }
+  } catch(err){
+    cur.remove();
+    if(err.name === "AbortError"){ if(acc){ msgs.push({role:"assistant",content:acc}); save(); } out.textContent = acc || "(parado)"; }
+    else {
+      // se o local falhou, tenta a nuvem uma vez
+      if(ENGINE === LOCAL){
+        ENGINE = CLOUD; $("#dot").className = "dot warn"; $("#mode").textContent = "modo nuvem";
+        busy = false; go.disabled = false; halt.style.display = "none";
+        inp.value = text; msgs.pop(); turn.remove();
+        return send();
+      }
+      out.innerHTML = '<span class="err">Não consegui responder agora. Tente de novo.</span>';
+    }
+  } finally {
+    busy = false; go.disabled = false; halt.style.display = "none"; ctrl = null;
+    inp.focus();
+  }
+}
+
+/* ---------- eventos ---------- */
+go.addEventListener("click", send);
+halt.addEventListener("click", () => { if(ctrl) ctrl.abort(); });
+inp.addEventListener("keydown", e => {
+  if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
+});
+inp.addEventListener("input", () => {
+  inp.style.height = "auto";
+  inp.style.height = Math.min(inp.scrollHeight, 180) + "px";
+});
+$("#wipe").addEventListener("click", () => {
+  if(!msgs.length) return;
+  if(!confirm("Apagar a conversa toda?")) return;
+  msgs = []; save();
+  wrap.innerHTML = '<div id="hello"><h1>Pode falar.</h1><div>Digite abaixo e mande. A conversa fica salva aqui.</div></div>';
+  inp.focus();
+});
+
+/* ---------- início ---------- */
+renderAll();
+if(msgs.length) save();
+boot();
+inp.focus();
+</script>
+</body>
+</html>
